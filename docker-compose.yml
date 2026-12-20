@@ -1,0 +1,121 @@
+# Mini Billetera
+#
+# Uso:
+#   Desarrollo (solo la base):      docker compose up -d
+#   + pgAdmin cuando lo necesites:  docker compose --profile tools up -d
+#   Servidor (todo):                docker compose --profile prod pull && docker compose --profile prod up -d
+#
+# Los secretos van en .env (NO se commitea). Copiá .env.example y completalo.
+
+name: mini-billetera
+
+services:
+  # ---------------------------------------------------------------- PostgreSQL
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # Ajustado para pocos recursos (server de 2 GiB)
+    command: >
+      postgres
+      -c shared_buffers=128MB
+      -c effective_cache_size=256MB
+      -c work_mem=4MB
+      -c maintenance_work_mem=32MB
+      -c max_connections=30
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    # Solo localhost: desde afuera se entra por túnel SSH (ssh -L 5432:localhost:5432 ...)
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 384m
+    security_opt:
+      - no-new-privileges:true
+    networks: [data]
+
+  # ------------------------------------------------------------------- pgAdmin
+  # Pesado (~250 MB). Levantalo solo cuando lo uses y bajalo después:
+  #   docker compose --profile tools up -d pgadmin
+  #   docker compose stop pgadmin
+  pgadmin:
+    image: dpage/pgadmin4:8
+    profiles: ["tools"]
+    restart: "no"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: "True"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    # Solo localhost: no se expone a internet. Acceso por túnel SSH al puerto 5050.
+    ports:
+      - "127.0.0.1:5050:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 300m
+    security_opt:
+      - no-new-privileges:true
+    networks: [data]
+
+  # ------------------------------------------------------------------- Backend
+  backend:
+    image: ghcr.io/${GHCR_OWNER:-changeme}/billetera-api:${IMAGE_TAG:-latest}
+    profiles: ["prod"]
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      APP_JWT_SECRET: ${JWT_SECRET}
+      # JVM acotada para entrar en 2 GiB
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx384m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Sin ports: solo Nginx lo alcanza, por la red interna
+    expose:
+      - "8080"
+    mem_limit: 640m
+    # Endurecimiento del contenedor
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks: [edge, data]
+
+  # --------------------------------------------------------------------- Nginx
+  nginx:
+    image: ghcr.io/${GHCR_OWNER:-changeme}/billetera-web:${IMAGE_TAG:-latest}
+    profiles: ["prod"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      # - "443:443"   # al sumar HTTPS (certbot / Cloudflare Tunnel)
+    depends_on:
+      - backend
+    mem_limit: 64m
+    security_opt:
+      - no-new-privileges:true
+    networks: [edge]
+
+# Dos redes: Nginx no puede hablar con Postgres, solo el backend (y pgAdmin).
+networks:
+  edge:
+  data:
+
+volumes:
+  pg_data:
+  pgadmin_data:
