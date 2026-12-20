@@ -24,3 +24,11 @@ Como **equipo**, quiero **un repo con entorno reproducible y despliegue básico*
 
 ## Dependencias
 Ninguna.
+
+
+
+
+
+### Documentado
+- [x] Corriendo Debian 13 con los servicios
+- []
