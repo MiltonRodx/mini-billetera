@@ -1,21 +1,55 @@
 openapi: 3.0.3
 info:
   title: Mini Billetera API
-  description: Billetera demo (saldos ficticios). Contrato de la API.
-  version: 0.1.0
+  version: 0.2.0
+  description: |
+    Billetera demo con saldos ficticios. Contrato acordado por el equipo antes de implementar.
+
+    Convenciones:
+    - Todos los montos viajan en centavos (enteros). Nunca decimales.
+    - Las fechas van en ISO 8601, en UTC.
+    - Todo error usa el esquema `Error`.
+    - Salvo health, register, login y refresh, todos los endpoints exigen
+      `Authorization: Bearer <accessToken>`.
 servers:
   - url: http://localhost:8080/api
     description: Local
 tags:
+  - name: Sistema
   - name: Auth
   - name: Cuentas
   - name: Transferencias
 
+security:
+  - bearerAuth: []
+
 paths:
+  /actuator/health:
+    get:
+      tags: [Sistema]
+      operationId: health
+      summary: Estado del servicio
+      security: []
+      responses:
+        '200':
+          description: Servicio en funcionamiento
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: Servicio caído
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
   /auth/register:
     post:
       tags: [Auth]
-      summary: Registrar un usuario (crea cuenta con saldo inicial de demo)
+      operationId: register
+      summary: Registrar un usuario (crea su cuenta con saldo inicial de demo)
+      security: []
       requestBody:
         required: true
         content:
@@ -24,16 +58,26 @@ paths:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
         '201':
-          description: Usuario creado
+          description: Usuario y cuenta creados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
-          description: El email ya está registrado
+          description: El email ya está registrado (EMAIL_ALREADY_REGISTERED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /auth/login:
     post:
       tags: [Auth]
+      operationId: login
       summary: Iniciar sesión
+      security: []
       requestBody:
         required: true
         content:
@@ -47,20 +91,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Credenciales inválidas (INVALID_CREDENTIALS). El mensaje es genérico a propósito.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshToken
+      summary: Obtener un nuevo access token con el refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Tokens renovados (el refresh token anterior queda revocado)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '429':
-          description: Demasiados intentos, cuenta bloqueada temporalmente
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Cerrar sesión (revoca el refresh token)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '204':
+          description: Sesión cerrada
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /accounts/me:
     get:
       tags: [Cuentas]
+      operationId: getMyAccount
       summary: Ver mi cuenta y saldo
-      security:
-        - bearerAuth: []
       responses:
         '200':
-          description: Datos de la cuenta
+          description: Datos de la cuenta del usuario autenticado
           content:
             application/json:
               schema:
@@ -68,15 +160,49 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /accounts/me/movements:
+    get:
+      tags: [Cuentas]
+      operationId: listMyMovements
+      summary: Historial de movimientos (paginado, más nuevos primero)
+      parameters:
+        - name: page
+          in: query
+          description: Número de página, empieza en 0
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          description: Cantidad por página (máximo 50)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Página de movimientos propios
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MovementPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /transfers:
     post:
       tags: [Transferencias]
+      operationId: createTransfer
       summary: Transferir a otro usuario
-      description: >
-        Operación atómica (débito y crédito juntos o nada).
-        Un reintento con la misma Idempotency-Key devuelve el resultado original.
-      security:
-        - bearerAuth: []
+      description: |
+        Operación atómica: débito y crédito juntos o nada.
+        Un reintento con la misma `Idempotency-Key` y el mismo contenido devuelve el
+        resultado original (200, con el header `Idempotent-Replayed: true`) sin repetir la operación.
+        La misma clave con un contenido distinto devuelve 409.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -85,6 +211,7 @@ paths:
           schema:
             type: string
             format: uuid
+            example: 3f2b8c1e-5a4d-4e7b-9c0a-1d2e3f4a5b6c
       requestBody:
         required: true
         content:
@@ -98,14 +225,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Transfer'
+        '200':
+          description: Reintento idempotente, se devuelve la transferencia original
+          headers:
+            Idempotent-Replayed:
+              description: Siempre "true" en este caso
+              schema:
+                type: string
+                example: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          description: Destinatario inexistente
+          description: El destinatario no existe (NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: La Idempotency-Key ya se usó con otro contenido (IDEMPOTENCY_KEY_CONFLICT)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '422':
-          description: Saldo insuficiente o transferencia a sí mismo
+          description: Regla de negocio violada (INSUFFICIENT_FUNDS o SELF_TRANSFER)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /transfers/{id}:
+    get:
+      tags: [Transferencias]
+      operationId: getTransfer
+      summary: Ver estado y comprobante de una transferencia
+      description: |
+        Solo pueden verla quien envió y quien recibió. Para cualquier otra persona
+        responde 404, así no se revela si la transferencia existe.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Comprobante
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No existe o no pertenece al usuario (NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   securitySchemes:
@@ -116,19 +302,39 @@ components:
 
   responses:
     BadRequest:
-      description: Datos inválidos
+      description: Datos inválidos (VALIDATION_ERROR)
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Falta el token, es inválido o expiró
+      description: Falta el token, es inválido o expiró (UNAUTHORIZED o TOKEN_EXPIRED)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Demasiados intentos (RATE_LIMITED o ACCOUNT_LOCKED)
+      headers:
+        Retry-After:
+          description: Segundos hasta poder reintentar
+          schema:
+            type: integer
+            example: 60
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+          example: UP
+
     RegisterRequest:
       type: object
       required: [email, password]
@@ -141,6 +347,24 @@ components:
           type: string
           format: password
           minLength: 10
+          maxLength: 72
+          example: una-clave-larga-123
+
+    RegisterResponse:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+          example: 7b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d
+        email:
+          type: string
+          format: email
+          example: milton@example.com
+        alias:
+          type: string
+          example: milton.billetera
+
     LoginRequest:
       type: object
       required: [email, password]
@@ -148,34 +372,102 @@ components:
         email:
           type: string
           format: email
+          example: milton@example.com
         password:
           type: string
           format: password
+          example: una-clave-larga-123
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          example: 8f14e45f-ceea-467f-a0e6-3c3f2b1a9d77
+
     TokenResponse:
       type: object
       properties:
         accessToken:
           type: string
+          example: eyJhbGciOiJIUzI1NiJ9.ejemplo.firma
+        refreshToken:
+          type: string
+          example: 8f14e45f-ceea-467f-a0e6-3c3f2b1a9d77
         expiresInSeconds:
           type: integer
+          description: Vida del access token
           example: 900
+
     Account:
       type: object
       properties:
         id:
           type: string
           format: uuid
+          example: 0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9
         alias:
           type: string
           example: milton.billetera
         balanceCents:
           type: integer
           format: int64
-          description: Saldo en centavos (nunca decimales)
+          description: Saldo en centavos
           example: 1000000
         currency:
           type: string
           example: ARS
+
+    Movement:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 5d6e7f80-9102-4a3b-9c4d-5e6f7a8b9c0d
+        type:
+          type: string
+          enum: [DEBIT, CREDIT]
+          example: DEBIT
+        amountCents:
+          type: integer
+          format: int64
+          example: 25000
+        counterpartyAlias:
+          type: string
+          description: La otra parte de la operación
+          example: mati.billetera
+        transferId:
+          type: string
+          format: uuid
+          example: 9a8b7c6d-5e4f-4321-8abc-0d1e2f3a4b5c
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-21T15:30:00Z'
+
+    MovementPage:
+      type: object
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/Movement'
+        page:
+          type: integer
+          example: 0
+        size:
+          type: integer
+          example: 20
+        totalElements:
+          type: integer
+          format: int64
+          example: 42
+        totalPages:
+          type: integer
+          example: 3
+
     TransferRequest:
       type: object
       required: [toAlias, amountCents]
@@ -191,30 +483,73 @@ components:
         description:
           type: string
           maxLength: 140
+          example: Pago del asado
+
     Transfer:
       type: object
       properties:
         id:
           type: string
           format: uuid
+          example: 9a8b7c6d-5e4f-4321-8abc-0d1e2f3a4b5c
         fromAlias:
           type: string
+          example: milton.billetera
         toAlias:
           type: string
+          example: mati.billetera
         amountCents:
           type: integer
           format: int64
+          example: 25000
+        description:
+          type: string
+          example: Pago del asado
         status:
           type: string
           enum: [COMPLETED, FAILED]
+          example: COMPLETED
         createdAt:
           type: string
           format: date-time
+          example: '2026-12-21T15:30:00Z'
+
     Error:
       type: object
+      required: [code, message]
       properties:
         code:
           type: string
+          enum:
+            - VALIDATION_ERROR
+            - EMAIL_ALREADY_REGISTERED
+            - INVALID_CREDENTIALS
+            - ACCOUNT_LOCKED
+            - UNAUTHORIZED
+            - TOKEN_EXPIRED
+            - FORBIDDEN
+            - NOT_FOUND
+            - INSUFFICIENT_FUNDS
+            - SELF_TRANSFER
+            - IDEMPOTENCY_KEY_CONFLICT
+            - RATE_LIMITED
           example: INSUFFICIENT_FUNDS
         message:
           type: string
+          example: Saldo insuficiente para realizar la transferencia
+        fieldErrors:
+          type: array
+          description: Detalle por campo, solo en VALIDATION_ERROR
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+                example: amountCents
+              message:
+                type: string
+                example: debe ser mayor a 0
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-12-21T15:30:00Z'
